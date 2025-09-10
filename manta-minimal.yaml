@@ -1,0 +1,123 @@
+openapi: 3.0.3
+info:
+  title: Manta Storage Service API
+  description: Minimal version for testing Progenitor compatibility
+  version: "2.0"
+
+servers:
+  - url: https://us-east.manta.triton.zone
+    description: Manta Storage Service
+
+paths:
+  /ping:
+    get:
+      summary: Health check
+      operationId: healthCheck
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /{account}/stor:
+    parameters:
+      - name: account
+        in: path
+        required: true
+        description: Account identifier (username)
+        schema:
+          type: string
+    get:
+      summary: List root directory contents
+      operationId: listDirectory
+      parameters:
+        - name: limit
+          in: query
+          description: Maximum number of entries to return
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 1000
+            default: 256
+      responses:
+        '200':
+          description: Directory listing
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DirectoryEntry'
+
+  /{account}/stor/{path}:
+    parameters:
+      - name: account
+        in: path
+        required: true
+        description: Account identifier (username)
+        schema:
+          type: string
+      - name: path
+        in: path
+        required: true
+        description: Object or directory path
+        schema:
+          type: string
+    get:
+      summary: Get object or directory
+      operationId: getObject
+      responses:
+        '200':
+          description: Object content
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+    put:
+      summary: Create or update object
+      operationId: putObject
+      parameters:
+        - name: content-type
+          in: header
+          description: Content type of the object
+          schema:
+            type: string
+      requestBody:
+        description: Object content
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Object created or updated successfully
+
+components:
+  schemas:
+    DirectoryEntry:
+      type: object
+      required:
+        - name
+        - type
+      properties:
+        name:
+          type: string
+          description: Entry name
+        type:
+          type: string
+          enum: [object, directory]
+          description: Entry type
+        etag:
+          type: string
+          description: Entity tag (for objects)
+        size:
+          type: integer
+          description: Size in bytes (for objects)
+        mtime:
+          type: string
+          format: date-time
+          description: Last modification time

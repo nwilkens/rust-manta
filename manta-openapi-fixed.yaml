@@ -1,0 +1,780 @@
+openapi: 3.0.3
+info:
+  title: Manta Storage Service API
+  description: |
+    Manta is a highly scalable, distributed object storage service with integrated compute that enables customers to store and process any amount of data at any time, anywhere.
+    
+    The Manta Storage Service API provides RESTful access to:
+    - Object storage and retrieval with arbitrary metadata
+    - Directory operations for hierarchical organization  
+    - Multipart uploads for large objects
+    - SnapLinks for efficient object references
+    - Authentication token management
+    - Monitoring and health check endpoints
+    
+    Authentication is performed using HTTP Signature authentication or signed URLs.
+  version: "2.0"
+  contact:
+    name: Manta Storage Service
+    url: https://github.com/TritonDataCenter/manta-muskie
+  license:
+    name: MPL-2.0
+    url: https://mozilla.org/MPL/2.0/
+
+servers:
+  - url: https://{region}.manta.triton.zone
+    description: Manta Storage Service
+    variables:
+      region:
+        default: us-east
+        description: Manta region
+        enum:
+          - us-east
+          - us-west
+          - eu-ams
+
+security:
+  - httpSignature: []
+  - signedUrl: []
+
+paths:
+  /{account}/stor:
+    parameters:
+      - $ref: '#/components/parameters/Account'
+    get:
+      summary: List directory contents
+      description: List the contents of a directory, returning both subdirectories and objects
+      operationId: listDirectory
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Marker'
+      responses:
+        '200':
+          $ref: '#/components/responses/DirectoryListing'
+        '404':
+          $ref: '#/components/responses/DirectoryNotFound'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      summary: Create directory
+      description: Create a new directory
+      operationId: createDirectory
+      responses:
+        '204':
+          description: Directory created successfully
+        '409':
+          $ref: '#/components/responses/ParentNotDirectory'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /{account}/stor/{path}:
+    parameters:
+      - $ref: '#/components/parameters/Account'
+      - name: path
+        in: path
+        required: true
+        description: Object or directory path (may contain slashes for nested paths)
+        schema:
+          type: string
+        style: simple
+        explode: false
+    get:
+      summary: Get object or list directory
+      description: Retrieve an object's content or list directory contents
+      operationId: getObject
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Marker'
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IfNoneMatch'
+        - $ref: '#/components/parameters/IfModifiedSince'
+        - $ref: '#/components/parameters/IfUnmodifiedSince'
+        - name: accept
+          in: header
+          description: Content type preference (application/octet-stream for objects, application/json for directory listings)
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Object content or directory listing  
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '304':
+          description: Not Modified
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        default:
+          $ref: '#/components/responses/Error'
+    head:
+      summary: Get object or directory metadata
+      description: Retrieve metadata for an object or directory without the content
+      operationId: headObject
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IfNoneMatch'
+        - $ref: '#/components/parameters/IfModifiedSince'
+        - $ref: '#/components/parameters/IfUnmodifiedSince'
+      responses:
+        '200':
+          description: Object or directory metadata
+          headers:
+            content-length:
+              schema:
+                type: integer
+            content-type:
+              schema:
+                type: string
+            etag:
+              schema:
+                type: string
+            last-modified:
+              schema:
+                type: string
+                format: date-time
+            content-md5:
+              schema:
+                type: string
+            durability-level:
+              schema:
+                type: integer
+        '304':
+          description: Not Modified
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        default:
+          $ref: '#/components/responses/Error'
+    put:
+      summary: Create or update object
+      description: Store an object or create a directory
+      operationId: putObject
+      parameters:
+        - $ref: '#/components/parameters/IfMatch'
+        - $ref: '#/components/parameters/IfNoneMatch'
+        - $ref: '#/components/parameters/IfModifiedSince'
+        - $ref: '#/components/parameters/IfUnmodifiedSince'
+        - name: content-type
+          in: header
+          description: Content type of the object (application/json; type=directory for directories)
+          schema:
+            type: string
+        - name: content-length
+          in: header
+          description: Size of the object in bytes
+          schema:
+            type: integer
+        - name: content-md5
+          in: header
+          description: MD5 hash of the object content
+          schema:
+            type: string
+        - name: durability-level
+          in: header
+          description: Number of copies to maintain
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 6
+            default: 2
+      requestBody:
+        description: Object content
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Object created or updated successfully
+          headers:
+            etag:
+              schema:
+                type: string
+            last-modified:
+              schema:
+                type: string
+                format: date-time
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      summary: Create SnapLink
+      description: Create a SnapLink (reference) to an existing object
+      operationId: createSnapLink
+      parameters:
+        - name: location
+          in: header
+          required: true
+          description: Path to the target object
+          schema:
+            type: string
+      responses:
+        '204':
+          description: SnapLink created successfully
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      summary: Delete object or directory
+      description: Delete an object or empty directory
+      operationId: deleteObject
+      responses:
+        '204':
+          description: Object or directory deleted successfully
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        '409':
+          $ref: '#/components/responses/DirectoryNotEmpty'
+        default:
+          $ref: '#/components/responses/Error'
+    options:
+      summary: Get allowed methods
+      description: Get the allowed HTTP methods for this resource
+      operationId: optionsObject
+      responses:
+        '200':
+          description: Allowed methods
+          headers:
+            allow:
+              schema:
+                type: string
+            access-control-allow-origin:
+              schema:
+                type: string
+            access-control-allow-headers:
+              schema:
+                type: string
+            access-control-allow-methods:
+              schema:
+                type: string
+            access-control-max-age:
+              schema:
+                type: string
+
+  /{account}/uploads:
+    parameters:
+      - $ref: '#/components/parameters/Account'
+    post:
+      summary: Create multipart upload
+      description: Initiate a new multipart upload
+      operationId: createMultipartUpload
+      parameters:
+        - name: content-type
+          in: header
+          description: Content type of the final object
+          schema:
+            type: string
+        - name: durability-level
+          in: header
+          description: Number of copies to maintain
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 6
+            default: 2
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - objectPath
+              properties:
+                objectPath:
+                  type: string
+                  description: Target path for the completed object
+                headers:
+                  type: object
+                  description: Headers to apply to the final object
+                  additionalProperties:
+                    type: string
+      responses:
+        '201':
+          description: Multipart upload created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateMultipartUploadResponse'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /{account}/uploads/{id}:
+    parameters:
+      - $ref: '#/components/parameters/Account'
+      - name: id
+        in: path
+        required: true
+        description: Multipart upload ID
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: Get multipart upload info
+      description: Get information about a multipart upload
+      operationId: getMultipartUpload
+      responses:
+        '200':
+          description: Multipart upload information
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MultipartUpload'
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        default:
+          $ref: '#/components/responses/Error'
+    post:
+      summary: Complete multipart upload
+      description: Complete a multipart upload by combining all parts
+      operationId: completeMultipartUpload
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - parts
+              properties:
+                parts:
+                  type: array
+                  items:
+                    type: object
+                    required:
+                      - etag
+                      - partNumber
+                    properties:
+                      etag:
+                        type: string
+                      partNumber:
+                        type: integer
+      responses:
+        '201':
+          description: Multipart upload completed successfully
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompleteMultipartUploadResponse'
+        default:
+          $ref: '#/components/responses/Error'
+    delete:
+      summary: Abort multipart upload
+      description: Abort a multipart upload and delete all uploaded parts
+      operationId: abortMultipartUpload
+      responses:
+        '204':
+          description: Multipart upload aborted successfully
+        '404':
+          $ref: '#/components/responses/ResourceNotFound'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /{account}/uploads/{id}/{partNum}:
+    parameters:
+      - $ref: '#/components/parameters/Account'
+      - name: id
+        in: path
+        required: true
+        description: Multipart upload ID
+        schema:
+          type: string
+          format: uuid
+      - name: partNum
+        in: path
+        required: true
+        description: Part number (1-10000)
+        schema:
+          type: integer
+          minimum: 1
+          maximum: 10000
+    put:
+      summary: Upload part
+      description: Upload a part for a multipart upload
+      operationId: uploadPart
+      parameters:
+        - name: content-length
+          in: header
+          required: true
+          description: Size of the part in bytes
+          schema:
+            type: integer
+            minimum: 1
+        - name: content-md5
+          in: header
+          description: MD5 hash of the part content
+          schema:
+            type: string
+      requestBody:
+        description: Part content
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '204':
+          description: Part uploaded successfully
+          headers:
+            etag:
+              schema:
+                type: string
+        default:
+          $ref: '#/components/responses/Error'
+
+  /{account}/tokens:
+    parameters:
+      - $ref: '#/components/parameters/Account'
+    post:
+      summary: Create signed URL
+      description: Create a signed URL for temporary access to resources
+      operationId: createSignedUrl
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required:
+                - path
+              properties:
+                path:
+                  type: string
+                  description: Resource path
+                method:
+                  type: string
+                  enum: [GET, HEAD, PUT, POST, DELETE]
+                  default: GET
+                  description: HTTP method allowed
+                expires:
+                  type: integer
+                  description: Expiration time (Unix timestamp)
+      responses:
+        '201':
+          description: Signed URL created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignedUrlResponse'
+        default:
+          $ref: '#/components/responses/Error'
+
+  /metrics:
+    get:
+      summary: Get metrics
+      description: Get service metrics in Prometheus format
+      operationId: getMetrics
+      security: []
+      responses:
+        '200':
+          description: Service metrics
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /ping:
+    get:
+      summary: Health check
+      description: Simple health check endpoint
+      operationId: healthCheck
+      security: []
+      responses:
+        '200':
+          description: Service is healthy
+          content:
+            text/plain:
+              schema:
+                type: string
+                example: "pong"
+
+components:
+  securitySchemes:
+    httpSignature:
+      type: http
+      scheme: signature
+      description: |
+        HTTP Signature authentication using the 'Signature' header.
+        See: https://tools.ietf.org/html/draft-cavage-http-signatures
+    signedUrl:
+      type: apiKey
+      in: query
+      name: token
+      description: Signed URL token for temporary access
+
+  parameters:
+    Account:
+      name: account
+      in: path
+      required: true
+      description: Account identifier (username)
+      schema:
+        type: string
+        pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]*$'
+    Limit:
+      name: limit
+      in: query
+      description: Maximum number of entries to return
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 1000
+        default: 256
+    Marker:
+      name: marker
+      in: query
+      description: Pagination marker (name to start listing after)
+      schema:
+        type: string
+    IfMatch:
+      name: if-match
+      in: header
+      description: Only perform operation if ETag matches
+      schema:
+        type: string
+    IfNoneMatch:
+      name: if-none-match
+      in: header
+      description: Only perform operation if ETag doesn't match
+      schema:
+        type: string
+    IfModifiedSince:
+      name: if-modified-since
+      in: header
+      description: Only perform operation if resource modified since date
+      schema:
+        type: string
+        format: date-time
+    IfUnmodifiedSince:
+      name: if-unmodified-since
+      in: header
+      description: Only perform operation if resource not modified since date
+      schema:
+        type: string
+        format: date-time
+
+  responses:
+    DirectoryListing:
+      description: Directory listing
+      content:
+        application/json:
+          schema:
+            type: array
+            items:
+              $ref: '#/components/schemas/DirectoryEntry'
+    DirectoryNotFound:
+      description: Directory not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: DirectoryDoesNotExist
+            message: "Directory does not exist"
+    ResourceNotFound:
+      description: Resource not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: ResourceNotFound
+            message: "Resource not found"
+    ParentNotDirectory:
+      description: Parent is not a directory
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: ParentNotDirectory
+            message: "Parent is not a directory"
+    DirectoryNotEmpty:
+      description: Directory is not empty
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: DirectoryNotEmpty
+            message: "Directory is not empty"
+    PreconditionFailed:
+      description: Precondition failed
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            code: PreconditionFailed
+            message: "Precondition failed"
+    Error:
+      description: Error response
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    DirectoryEntry:
+      type: object
+      required:
+        - name
+        - type
+      properties:
+        name:
+          type: string
+          description: Entry name
+        type:
+          type: string
+          enum: [object, directory]
+          description: Entry type
+        etag:
+          type: string
+          description: Entity tag (for objects)
+        size:
+          type: integer
+          description: Size in bytes (for objects)
+        mtime:
+          type: string
+          format: date-time
+          description: Last modification time
+        durability:
+          type: integer
+          description: Number of copies maintained (for objects)
+        contentType:
+          type: string
+          description: Content type (for objects)
+        contentMD5:
+          type: string
+          description: MD5 hash (for objects)
+        headers:
+          type: object
+          description: Custom metadata headers
+          additionalProperties:
+            type: string
+
+    MultipartUpload:
+      type: object
+      required:
+        - id
+        - state
+        - targetObject
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Upload ID
+        state:
+          type: string
+          enum: [created, finalizing, done, cancelled]
+          description: Upload state
+        targetObject:
+          type: string
+          description: Target object path
+        headers:
+          type: object
+          description: Headers to apply to final object
+          additionalProperties:
+            type: string
+        numCopies:
+          type: integer
+          description: Durability level
+        contentLength:
+          type: integer
+          description: Total content length
+        contentMD5:
+          type: string
+          description: MD5 of complete object
+        contentType:
+          type: string
+          description: Content type
+        creationTimeMs:
+          type: integer
+          description: Creation time (milliseconds since epoch)
+
+    CreateMultipartUploadResponse:
+      type: object
+      required:
+        - id
+      properties:
+        id:
+          type: string
+          format: uuid
+          description: Unique identifier for this multipart upload
+
+    CompleteMultipartUploadResponse:
+      type: object
+      required:
+        - etag
+      properties:
+        etag:
+          type: string
+          description: ETag of the completed object
+
+    SignedUrlResponse:
+      type: object
+      required:
+        - token
+      properties:
+        token:
+          type: string
+          description: Signed URL token
+
+    Error:
+      type: object
+      required:
+        - code
+        - message
+      properties:
+        code:
+          type: string
+          description: Error code
+          enum:
+            - BadRequest
+            - InvalidArgument
+            - InvalidDurabilityLevel  
+            - InvalidUpdateError
+            - InvalidSignature
+            - RequestExpired
+            - ServiceUnavailable
+            - SourceObjectNotFound
+            - SSLRequired
+            - DirectoryDoesNotExist
+            - DirectoryNotEmpty
+            - InvalidDirectoryError
+            - DirectoryExistsError
+            - NotAcceptable
+            - ResourceNotFound
+            - ParentNotDirectory
+            - PreconditionFailed
+            - RequestedRangeNotSatisfiable
+            - UploadTimeout
+            - MaxContentLengthError
+            - MultipartUploadInvalidState
+            - EntityExists
+            - LinkNotFound
+            - LinkNotObject
+            - LinkRequired
+        message:
+          type: string
+          description: Human readable error message
+
+  examples:
+    ListDirectoryExample:
+      summary: List directory contents
+      value:
+        - name: "subdir"
+          type: "directory" 
+          mtime: "2023-01-15T10:30:00Z"
+        - name: "file.txt"
+          type: "object"
+          etag: "d41d8cd98f00b204e9800998ecf8427e"
+          size: 1024
+          contentType: "text/plain"
+          mtime: "2023-01-15T09:15:00Z"
+          durability: 2
