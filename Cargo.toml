@@ -3,6 +3,15 @@ name = "manta-client"
 version = "0.1.0"
 edition = "2021"
 
+# CLI binaries
+[[bin]]
+name = "manta"
+path = "src/bin/manta.rs"
+
+[[bin]]
+name = "mls"
+path = "src/bin/mls.rs"
+
 [dependencies]
 # Progenitor client runtime
 progenitor-client = { path = "../progenitor/progenitor-client" }
@@ -21,7 +30,7 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # Async runtime
 futures = "0.3"
-tokio = { version = "1.0", features = ["sync", "rt-multi-thread", "macros"] }
+tokio = { version = "1.0", features = ["full"] }
 
 # Authentication dependencies (from rust-manta-example)
 base64 = "0.22"
@@ -32,6 +41,12 @@ md-5 = "0.10"
 # Additional potential dependencies based on OpenAPI spec
 uuid = { version = "1.0", features = ["serde", "v4"] }
 bytes = "1.9"
+
+# CLI dependencies
+clap = { version = "4.5", features = ["derive", "env"] }
+colored = "2.1"
+humansize = "2.1"
+indicatif = "0.17"
 
 [dev-dependencies]
 # Testing framework
