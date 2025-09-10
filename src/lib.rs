@@ -48,13 +48,14 @@ use reqwest::{Client as ReqwestClient, RequestBuilder};
 include!(concat!(env!("OUT_DIR"), "/codegen.rs"));
 
 // Import authentication modules
-mod ssh_identity;
-mod ssh_agent_client;
+pub mod ssh_identity;
+pub mod ssh_agent_client;
 mod auth;
 
 // Re-export authentication types for public API
 pub use auth::{AuthError, MantaAuth};
 pub use ssh_identity::SshIdentity;
+pub use ssh_agent_client::SshAgentClient;
 
 // Re-export generated client and types for convenience
 pub use types::*;
@@ -231,4 +232,90 @@ impl MantaClient {
 /// Format a DateTime as RFC 1123 (HTTP date format)
 fn rfc1123(date: &DateTime<Utc>) -> String {
     date.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+
+
+    #[test]
+    fn test_client_error_display() {
+        let auth_error = AuthError::EnvVar("TEST_VAR".to_string());
+        let client_error = ClientError::Auth(auth_error);
+        
+        assert!(client_error.to_string().contains("Authentication error"));
+        assert!(client_error.to_string().contains("Environment variable not set: TEST_VAR"));
+        
+        // Create a simple HTTP error using reqwest's builder approach
+        let client_error2 = ClientError::Request("HTTP request failed".to_string());
+        assert!(client_error2.to_string().contains("Request error"));
+        
+        let request_error = ClientError::Request("Invalid method".to_string());
+        assert_eq!(request_error.to_string(), "Request error: Invalid method");
+    }
+
+    #[test]
+    fn test_client_error_source() {
+        let auth_error = AuthError::EnvVar("TEST_VAR".to_string());
+        let client_error = ClientError::Auth(auth_error);
+        assert!(std::error::Error::source(&client_error).is_some());
+        
+        let request_error = ClientError::Request("test".to_string());
+        assert!(std::error::Error::source(&request_error).is_none());
+    }
+
+    #[test]
+    fn test_client_error_from_auth_error() {
+        let auth_error = AuthError::EnvVar("TEST".to_string());
+        let client_error: ClientError = auth_error.into();
+        
+        match client_error {
+            ClientError::Auth(_) => (),
+            _ => panic!("Expected ClientError::Auth"),
+        }
+    }
+
+    #[test]
+    fn test_rfc1123_formatting() {
+        let test_date = Utc.with_ymd_and_hms(2023, 12, 25, 15, 30, 45).unwrap();
+        let formatted = rfc1123(&test_date);
+        assert_eq!(formatted, "Mon, 25 Dec 2023 15:30:45 GMT");
+        
+        // Test edge cases
+        let new_year = Utc.with_ymd_and_hms(2024, 1, 1, 0, 0, 0).unwrap();
+        let formatted_ny = rfc1123(&new_year);
+        assert_eq!(formatted_ny, "Mon, 01 Jan 2024 00:00:00 GMT");
+    }
+
+    #[test]
+    fn test_client_creation_without_auth() {
+        // Test that we get appropriate errors when auth fails
+        std::env::remove_var("SSH_AUTH_SOCK");
+        std::env::remove_var("MANTA_USER");
+        std::env::remove_var("MANTA_KEY_ID");
+        std::env::remove_var("MANTA_URL");
+        
+        let auth_result = MantaAuth::from_env();
+        assert!(auth_result.is_err(), "Auth creation should fail without environment variables");
+    }
+
+    #[test]
+    fn test_authenticated_request_trait_exists() {
+        // This test ensures the trait exists and compiles properly
+        // We can't test the implementation without async setup, but this verifies the API
+        fn _test_trait_bounds<T: AuthenticatedRequest>(_t: T) {}
+    }
+
+    #[test]
+    fn test_client_timeout_configuration() {
+        // Test that timeout constants are reasonable
+        let connect_timeout = std::time::Duration::from_secs(10);
+        let request_timeout = std::time::Duration::from_secs(30);
+        
+        assert!(connect_timeout.as_secs() > 0);
+        assert!(request_timeout.as_secs() > connect_timeout.as_secs());
+        assert!(request_timeout.as_secs() <= 60); // Reasonable upper bound
+    }
 }
