@@ -6,7 +6,7 @@ use manta_client::cli::{
 
 #[tokio::main]
 async fn main() {
-    let mut cmd = LsCommand::parse();
+    let cmd = LsCommand::parse();
 
     if let Err(e) = cmd.execute().await {
         print_error(&e.to_string());

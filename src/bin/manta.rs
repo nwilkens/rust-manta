@@ -26,7 +26,7 @@ async fn main() {
     let cli = MantaCli::parse();
 
     let result = match cli.command {
-        Commands::Ls(mut cmd) => cmd.execute().await,
+        Commands::Ls(cmd) => cmd.execute().await,
     };
 
     if let Err(e) = result {

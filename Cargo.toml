@@ -47,6 +47,7 @@ clap = { version = "4.5", features = ["derive", "env"] }
 colored = "2.1"
 humansize = "2.1"
 indicatif = "0.17"
+urlencoding = "2.1"
 
 [dev-dependencies]
 # Testing framework

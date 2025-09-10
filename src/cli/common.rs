@@ -11,6 +11,8 @@ pub enum CliError {
     Path(String),
     Environment(String),
     Io(std::io::Error),
+    NotFound,
+    Api(String),
 }
 
 impl std::fmt::Display for CliError {
@@ -21,6 +23,8 @@ impl std::fmt::Display for CliError {
             CliError::Path(msg) => write!(f, "Path error: {}", msg),
             CliError::Environment(msg) => write!(f, "Environment error: {}", msg),
             CliError::Io(e) => write!(f, "IO error: {}", e),
+            CliError::NotFound => write!(f, "Path not found"),
+            CliError::Api(msg) => write!(f, "API error: {}", msg),
         }
     }
 }
