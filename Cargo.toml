@@ -1,0 +1,43 @@
+[package]
+name = "manta-client"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Progenitor client runtime
+progenitor-client = { path = "../progenitor/progenitor-client" }
+
+# HTTP client
+reqwest = { version = "0.12", features = ["json", "stream"] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# Date/time handling  
+chrono = { version = "0.4", features = ["serde"] }
+
+# Async runtime
+futures = "0.3"
+
+# Authentication dependencies (from rust-manta-example)
+base64 = "0.22"
+sha2 = "0.10"
+hmac = "0.12"
+md-5 = "0.10"
+
+# Additional potential dependencies based on OpenAPI spec
+uuid = { version = "1.0", features = ["serde", "v4"] }
+bytes = "1.9"
+
+[build-dependencies]
+# Progenitor code generation
+progenitor = { path = "../progenitor/progenitor", default-features = false }
+
+# YAML parsing for OpenAPI spec
+serde_yaml = "0.9"
+serde_json = "1.0"
+
+# Code formatting and parsing
+syn = "2.0"
+prettyplease = "0.2"
