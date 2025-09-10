@@ -1,17 +1,33 @@
-//! # Manta Client
+//! # Manta Client for Rust
 //!
-//! A Rust client library for interacting with the Manta Object Storage service.
-//! This library provides an authenticated HTTP client that integrates with SSH agent
-//! for request signing.
+//! A working Rust client for interacting with the Manta Object Storage service.
+//! This library provides both a client library and command-line tools for accessing Manta,
+//! featuring SSH agent authentication with HTTP signatures and JSON Lines response parsing.
 //!
 //! ## Features
 //!
-//! - Automatic request authentication using SSH agent
-//! - Type-safe API bindings generated from OpenAPI specification
-//! - Async/await support with reqwest
-//! - Easy configuration from environment variables
+//! - **SSH Agent Authentication**: HTTP signature authentication using SSH agent integration
+//! - **Command Line Tools**: Both `manta ls` and standalone `mls` commands for listing directories
+//! - **Multiple Output Formats**: Human-readable, long format, and JSON output options
+//! - **Special Character Support**: Proper URL encoding for usernames with @ symbols
+//! - **JSON Lines Parsing**: Native support for Manta's JSON Lines response format
+//! - **Type-Safe API**: Generated client code from OpenAPI specification using Progenitor
+//! - **Async/Await Support**: Built on reqwest with full async support
 //!
-//! ## Usage
+//! ## Command Line Usage
+//!
+//! ```bash
+//! # List default storage directory
+//! manta ls
+//! 
+//! # List with long format and human-readable sizes
+//! mls -l -H /your-username/stor
+//! 
+//! # JSON output with verbose debugging
+//! mls -j -v ~~/stor
+//! ```
+//!
+//! ## Library Usage
 //!
 //! ```rust,no_run
 //! use manta_client::{MantaClient, MantaAuth};
@@ -24,8 +40,12 @@
 //!     // Create authenticated client
 //!     let client = MantaClient::new(auth).await?;
 //!     
-//!     // Use the client to make API calls
-//!     // client.storage().list_directory("~~/stor/").send().await?;
+//!     // Make custom authenticated requests
+//!     let response = client
+//!         .authenticated_request("GET", "/your-username/stor")
+//!         .await?
+//!         .send()
+//!         .await?;
 //!     
 //!     Ok(())
 //! }
@@ -35,10 +55,10 @@
 //!
 //! The following environment variables are required:
 //!
-//! - `SSH_AUTH_SOCK`: Path to SSH agent socket
-//! - `MANTA_USER`: Manta account username
-//! - `MANTA_KEY_ID`: SSH key fingerprint (MD5 or SHA256)
-//! - `MANTA_URL`: Manta service base URL
+//! - `SSH_AUTH_SOCK`: Path to SSH agent socket (usually set automatically)
+//! - `MANTA_USER`: Manta account username (may contain @ symbols)
+//! - `MANTA_KEY_ID`: SSH key fingerprint (MD5 or SHA256 format)
+//! - `MANTA_URL`: Manta service base URL (e.g., https://us-central.manta.mnx.io)
 
 use std::sync::Arc;
 use chrono::{DateTime, Utc};
@@ -126,6 +146,7 @@ trait AuthenticatedRequest {
 impl AuthenticatedRequest for RequestBuilder {
     async fn with_auth(self, auth: &Arc<tokio::sync::Mutex<MantaAuth>>, method: &str, path: &str) -> Result<RequestBuilder, ClientError> {
         let now = Utc::now();
+        
         
         // Get the authorization header
         let mut auth_guard = auth.lock().await;
