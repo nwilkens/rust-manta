@@ -20,7 +20,7 @@ A working Rust client for interacting with the Manta Object Storage service. Thi
 Build the project:
 
 ```bash
-git clone <repository-url>
+git clone git@github.com:nwilkens/rust-manta.git
 cd rust-manta
 cargo build --release
 ```
