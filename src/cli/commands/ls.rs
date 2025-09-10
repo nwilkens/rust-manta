@@ -130,56 +130,66 @@ impl LsCommand {
     async fn try_list_directory(&self, client: &MantaClient, account: &str, path: &str) -> Result<(), CliError> {
         print_verbose(self.common.verbose, &format!("Attempting to list directory: {}", path));
 
-        // URL encode the account name to handle special characters like @ symbols
-        let encoded_account = urlencoding::encode(account).to_string();
-        print_verbose(self.common.verbose, &format!("URL encoded account: '{}' -> '{}'", account, encoded_account));
+        // Let Progenitor handle URL encoding automatically
+        print_verbose(self.common.verbose, &format!("Using account: '{}'", account));
 
-        // Build list directory request
-        let mut request = client
-            .client()
-            .list_directory()
-            .account(&encoded_account);
-
+        // Build authenticated request for listing directory
+        let api_path = format!("/{}/stor", urlencoding::encode(account));
+        let mut url_params = vec![];
+        
         // Add limit if specified
         if self.limit > 0 {
-            if let Ok(limit) = std::num::NonZeroU64::try_from(self.limit as u64) {
-                request = request.limit(limit);
-            }
+            url_params.push(format!("limit={}", self.limit));
         }
-
+        
         // Note: --marker pagination is not currently supported by the minimal API
-        // In a full Manta API implementation, we would add:
-        // if let Some(ref marker) = self.marker {
-        //     request = request.marker(marker);
-        // }
         if self.marker.is_some() {
             print_verbose(self.common.verbose, "Warning: --marker flag is not supported by current API");
         }
+        
+        let full_path = if url_params.is_empty() {
+            api_path
+        } else {
+            format!("{}?{}", api_path, url_params.join("&"))
+        };
+        
+        print_verbose(self.common.verbose, &format!("Making authenticated request to: {}", full_path));
 
-        // Execute the API call
-        let response = request.send().await.map_err(|e| {
+        // Execute the authenticated API call
+        let base_url = client.base_url().await;
+        let response = client.authenticated_request("GET", &full_path).await?
+            .send().await.map_err(|e| {
             print_verbose(self.common.verbose, &format!("API error: {}", e));
-            match &e {
-                progenitor_client::Error::ErrorResponse(ref response_value) => {
-                    let status_code = response_value.status().as_u16();
-                    if status_code == 404 {
-                        CliError::NotFound
-                    } else {
-                        // Try to extract error message from response body
-                        let error_msg = self.extract_error_message_from_response(&e, status_code);
-                        CliError::Api(error_msg)
-                    }
-                }
-                progenitor_client::Error::UnexpectedResponse(ref response) => {
-                    let status_code = response.status().as_u16();
-                    let error_msg = self.extract_error_message_from_response(&e, status_code);
-                    CliError::Api(error_msg)
-                }
-                _ => CliError::Api(format!("Request failed: {}", e)),
+            let status_code = e.status().map(|s| s.as_u16()).unwrap_or(0);
+            if status_code == 404 {
+                CliError::NotFound
+            } else if status_code == 403 {
+                let error_msg = format!("HTTP {}: Forbidden - User authenticated but not authorized to access this resource. This may be due to:\n  • Incorrect username (usernames with special characters like '@' must be properly encoded)\n  • Path does not exist or user lacks permissions\n  • URL: {} (account: '{}', raw path: '{}')", 
+                    status_code, 
+                    format!("{}{}", base_url, &full_path),
+                    account, 
+                    path);
+                CliError::Api(error_msg)
+            } else {
+                CliError::Api(format!("HTTP {}: {}", status_code, e))
             }
         })?;
 
-        let mut entries = response.into_inner();
+        // Get response text
+        let response_text = response.text().await.map_err(|e| {
+            CliError::Api(format!("Failed to read response: {}", e))
+        })?;
+        
+        // Parse JSON Lines response (each line is a separate JSON object)
+        let mut entries: Vec<DirectoryEntry> = Vec::new();
+        for line in response_text.lines() {
+            if !line.trim().is_empty() {
+                let entry: DirectoryEntry = serde_json::from_str(line).map_err(|e| {
+                    CliError::Api(format!("Failed to parse directory entry: {}\nLine: {}", e, line))
+                })?;
+                entries.push(entry);
+            }
+        }
         print_verbose(self.common.verbose, &format!("Retrieved {} entries", entries.len()));
 
         // Apply filtering
@@ -219,9 +229,8 @@ impl LsCommand {
         }
         let object_path = path_parts[2..].join("/");
 
-        // URL encode the account name to handle special characters like @ symbols  
-        let encoded_account = urlencoding::encode(account).to_string();
-        print_verbose(self.common.verbose, &format!("URL encoded account for object: '{}' -> '{}'", account, encoded_account));
+        // Let Progenitor handle URL encoding automatically
+        print_verbose(self.common.verbose, &format!("Using account for object: '{}'", account));
 
         // Try to get object (which will return metadata in headers)
         // Note: We use GET instead of HEAD because the current API doesn't expose HEAD
@@ -229,7 +238,7 @@ impl LsCommand {
         let _response = client
             .client()
             .get_object()
-            .account(&encoded_account)
+            .account(account)
             .path(&object_path)
             .send()
             .await

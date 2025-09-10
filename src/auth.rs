@@ -91,13 +91,14 @@ impl MantaAuth {
             .map_err(AuthError::SigningError)?;
 
         // Create the key ID in Manta format
-        let key_id = format!("/{}/keys/{}", self.manta_user, self.identity.md5_fp);
+        let key_id = format!("/{}/keys/{}", self.manta_user, self.manta_key_id);
         
         // Create the authorization header
         let auth_header = format!(
             "Signature keyId=\"{}\",algorithm=\"rsa-sha1\",headers=\"date\",signature=\"{}\"",
             key_id, signature
         );
+
 
         Ok(auth_header)
     }
