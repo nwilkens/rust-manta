@@ -50,6 +50,9 @@ include!(concat!(env!("OUT_DIR"), "/codegen.rs"));
 // Import authentication modules
 pub mod ssh_identity;
 pub mod ssh_agent_client;
+
+// CLI modules
+pub mod cli;
 mod auth;
 
 // Re-export authentication types for public API
