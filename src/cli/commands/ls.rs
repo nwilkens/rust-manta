@@ -30,7 +30,7 @@ pub struct LsCommand {
     pub fulljson: bool,
 
     /// Human-readable file sizes
-    #[clap(long, short = 'h')]
+    #[clap(long, short = 'H')]
     pub human_readable: bool,
 
     /// Start listing from marker
