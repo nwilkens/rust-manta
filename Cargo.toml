@@ -9,6 +9,8 @@ progenitor-client = { path = "../progenitor/progenitor-client" }
 
 # HTTP client
 reqwest = { version = "0.12", features = ["json", "stream"] }
+async-trait = "0.1"
+http = "1.0"
 
 # Serialization
 serde = { version = "1.0", features = ["derive"] }
@@ -19,6 +21,7 @@ chrono = { version = "0.4", features = ["serde"] }
 
 # Async runtime
 futures = "0.3"
+tokio = { version = "1.0", features = ["sync", "rt-multi-thread", "macros"] }
 
 # Authentication dependencies (from rust-manta-example)
 base64 = "0.22"

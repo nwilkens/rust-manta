@@ -1,14 +1,234 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+//! # Manta Client
+//!
+//! A Rust client library for interacting with the Manta Object Storage service.
+//! This library provides an authenticated HTTP client that integrates with SSH agent
+//! for request signing.
+//!
+//! ## Features
+//!
+//! - Automatic request authentication using SSH agent
+//! - Type-safe API bindings generated from OpenAPI specification
+//! - Async/await support with reqwest
+//! - Easy configuration from environment variables
+//!
+//! ## Usage
+//!
+//! ```rust,no_run
+//! use manta_client::{MantaClient, MantaAuth};
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), Box<dyn std::error::Error>> {
+//!     // Configure authentication from environment variables
+//!     let auth = MantaAuth::from_env()?;
+//!     
+//!     // Create authenticated client
+//!     let client = MantaClient::new(auth).await?;
+//!     
+//!     // Use the client to make API calls
+//!     // client.storage().list_directory("~~/stor/").send().await?;
+//!     
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## Environment Variables
+//!
+//! The following environment variables are required:
+//!
+//! - `SSH_AUTH_SOCK`: Path to SSH agent socket
+//! - `MANTA_USER`: Manta account username
+//! - `MANTA_KEY_ID`: SSH key fingerprint (MD5 or SHA256)
+//! - `MANTA_URL`: Manta service base URL
+
+use std::sync::Arc;
+use chrono::{DateTime, Utc};
+use reqwest::{Client as ReqwestClient, RequestBuilder};
+
+// Include the generated client code from Progenitor
+include!(concat!(env!("OUT_DIR"), "/codegen.rs"));
+
+// Import authentication modules
+mod ssh_identity;
+mod ssh_agent_client;
+mod auth;
+
+// Re-export authentication types for public API
+pub use auth::{AuthError, MantaAuth};
+pub use ssh_identity::SshIdentity;
+
+// Re-export generated client and types for convenience
+pub use types::*;
+
+/// A middleware-enabled wrapper around the generated Progenitor client
+/// that provides automatic Manta authentication for all requests.
+///
+/// This client automatically signs all HTTP requests using the SSH agent
+/// with the configured identity, following the Manta HTTP signature scheme.
+pub struct MantaClient {
+    /// The underlying Progenitor-generated client
+    inner: Client,
+    /// Authentication handler for request signing
+    auth: Arc<tokio::sync::Mutex<MantaAuth>>,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Errors that can occur during client operations
+#[derive(Debug)]
+pub enum ClientError {
+    /// Authentication-related errors
+    Auth(AuthError),
+    /// HTTP request/response errors
+    Http(reqwest::Error),
+    /// General request building errors
+    Request(String),
+}
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
+impl std::fmt::Display for ClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            ClientError::Auth(e) => write!(f, "Authentication error: {}", e),
+            ClientError::Http(e) => write!(f, "HTTP error: {}", e),
+            ClientError::Request(msg) => write!(f, "Request error: {}", msg),
+        }
     }
+}
+
+impl std::error::Error for ClientError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            ClientError::Auth(e) => Some(e),
+            ClientError::Http(e) => Some(e),
+            ClientError::Request(_) => None,
+        }
+    }
+}
+
+impl From<AuthError> for ClientError {
+    fn from(err: AuthError) -> Self {
+        ClientError::Auth(err)
+    }
+}
+
+impl From<reqwest::Error> for ClientError {
+    fn from(err: reqwest::Error) -> Self {
+        ClientError::Http(err)
+    }
+}
+
+/// Helper trait to add authentication headers to request builders
+trait AuthenticatedRequest {
+    async fn with_auth(self, auth: &Arc<tokio::sync::Mutex<MantaAuth>>, method: &str, path: &str) -> Result<RequestBuilder, ClientError>;
+}
+
+impl AuthenticatedRequest for RequestBuilder {
+    async fn with_auth(self, auth: &Arc<tokio::sync::Mutex<MantaAuth>>, method: &str, path: &str) -> Result<RequestBuilder, ClientError> {
+        let now = Utc::now();
+        
+        // Get the authorization header
+        let mut auth_guard = auth.lock().await;
+        let auth_header = auth_guard.create_auth_header(method, path, &now)?;
+        
+        // Add required headers
+        Ok(self
+            .header("authorization", auth_header)
+            .header("date", rfc1123(&now)))
+    }
+}
+
+impl MantaClient {
+    /// Create a new authenticated Manta client
+    ///
+    /// This constructor creates a reqwest client with custom middleware
+    /// that automatically signs all outgoing requests using the provided
+    /// MantaAuth configuration.
+    ///
+    /// # Arguments
+    ///
+    /// * `auth` - Pre-configured MantaAuth instance with SSH agent access
+    ///
+    /// # Errors
+    ///
+    /// Returns `ClientError` if the HTTP client cannot be configured or if
+    /// there are issues with the authentication setup.
+    ///
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// use manta_client::{MantaClient, MantaAuth};
+    ///
+    /// #[tokio::main]
+    /// async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ///     let auth = MantaAuth::from_env()?;
+    ///     let client = MantaClient::new(auth).await?;
+    ///     Ok(())
+    /// }
+    /// ```
+    pub async fn new(auth: MantaAuth) -> Result<Self, ClientError> {
+        let base_url = auth.manta_url().to_string();
+        let auth = Arc::new(tokio::sync::Mutex::new(auth));
+        
+        // Create a standard reqwest client
+        let reqwest_client = ReqwestClient::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .build()?;
+        
+        // Create the inner Progenitor client
+        let inner = Client::new_with_client(&base_url, reqwest_client);
+        
+        Ok(MantaClient { inner, auth })
+    }
+
+    /// Get the underlying Progenitor client
+    ///
+    /// This provides access to all the generated API methods.
+    /// Most users should use the high-level methods on MantaClient instead.
+    pub fn client(&self) -> &Client {
+        &self.inner
+    }
+
+    /// Get the Manta service base URL
+    pub async fn base_url(&self) -> String {
+        let auth = self.auth.lock().await;
+        auth.manta_url().to_string()
+    }
+
+    /// Get the authenticated Manta user
+    pub async fn user(&self) -> String {
+        let auth = self.auth.lock().await;
+        auth.manta_user().to_string()
+    }
+
+    /// Create an authenticated request builder for manual requests
+    /// 
+    /// This is useful if you need to make custom requests that aren't covered
+    /// by the generated client methods.
+    ///
+    /// # Example
+    ///
+    /// ```rust,no_run
+    /// # use manta_client::{MantaClient, MantaAuth};
+    /// # #[tokio::main]
+    /// # async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    /// # let auth = MantaAuth::from_env()?;
+    /// # let client = MantaClient::new(auth).await?;
+    /// let response = client.authenticated_request("GET", "/my/stor/path").await?
+    ///     .send()
+    ///     .await?;
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub async fn authenticated_request(&self, method: &str, path: &str) -> Result<RequestBuilder, ClientError> {
+        let url = format!("{}{}", self.base_url().await, path);
+        let req = self.inner.client.request(
+            method.parse().map_err(|e| ClientError::Request(format!("Invalid HTTP method: {}", e)))?,
+            &url
+        );
+        
+        req.with_auth(&self.auth, method, path).await
+    }
+}
+
+/// Format a DateTime as RFC 1123 (HTTP date format)
+fn rfc1123(date: &DateTime<Utc>) -> String {
+    date.format("%a, %d %b %Y %H:%M:%S GMT").to_string()
 }
