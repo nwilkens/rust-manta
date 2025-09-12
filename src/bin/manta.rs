@@ -6,7 +6,8 @@ use manta_client::cli::{
         get::GetCommand, 
         mkdir::MkdirCommand, 
         rm::RmCommand, 
-        info::InfoCommand
+        info::InfoCommand,
+        sync::SyncCommand
     },
     common::print_error
 };
@@ -53,6 +54,11 @@ enum Commands {
     #[command(alias = "metadata")]
     #[command(alias = "head")]
     Info(InfoCommand),
+
+    /// Synchronize files between local filesystem and Manta
+    #[command(name = "sync")]
+    #[command(alias = "msync")]
+    Sync(SyncCommand),
 }
 
 #[tokio::main]
@@ -66,6 +72,7 @@ async fn main() {
         Commands::Mkdir(cmd) => cmd.execute().await,
         Commands::Rm(cmd) => cmd.execute().await,
         Commands::Info(cmd) => cmd.execute().await,
+        Commands::Sync(cmd) => cmd.execute().await,
     };
 
     if let Err(e) = result {

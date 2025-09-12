@@ -32,6 +32,10 @@ path = "src/bin/mrm.rs"
 name = "minfo"
 path = "src/bin/minfo.rs"
 
+[[bin]]
+name = "msync"
+path = "src/bin/msync.rs"
+
 [dependencies]
 # Progenitor client runtime
 progenitor-client = { path = "../progenitor/progenitor-client" }
@@ -68,6 +72,8 @@ colored = "2.1"
 humansize = "2.1"
 indicatif = "0.17"
 urlencoding = "2.1"
+walkdir = "2.4"
+glob = "0.3"
 
 [dev-dependencies]
 # Testing framework
