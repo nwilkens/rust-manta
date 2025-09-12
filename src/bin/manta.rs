@@ -1,6 +1,13 @@
 use clap::{Parser, Subcommand};
 use manta_client::cli::{
-    commands::{ls::LsCommand, put::PutCommand},
+    commands::{
+        ls::LsCommand, 
+        put::PutCommand, 
+        get::GetCommand, 
+        mkdir::MkdirCommand, 
+        rm::RmCommand, 
+        info::InfoCommand
+    },
     common::print_error
 };
 
@@ -24,6 +31,28 @@ enum Commands {
     #[command(name = "put")]
     #[command(alias = "upload")]
     Put(PutCommand),
+
+    /// Download files from Manta
+    #[command(name = "get")]
+    #[command(alias = "download")]
+    Get(GetCommand),
+
+    /// Create directories in Manta
+    #[command(name = "mkdir")]
+    #[command(alias = "makedir")]
+    Mkdir(MkdirCommand),
+
+    /// Remove files and directories from Manta
+    #[command(name = "rm")]
+    #[command(alias = "remove")]
+    #[command(alias = "delete")]
+    Rm(RmCommand),
+
+    /// Get object/directory metadata from Manta
+    #[command(name = "info")]
+    #[command(alias = "metadata")]
+    #[command(alias = "head")]
+    Info(InfoCommand),
 }
 
 #[tokio::main]
@@ -33,6 +62,10 @@ async fn main() {
     let result = match cli.command {
         Commands::Ls(cmd) => cmd.execute().await,
         Commands::Put(cmd) => cmd.execute().await,
+        Commands::Get(cmd) => cmd.execute().await,
+        Commands::Mkdir(cmd) => cmd.execute().await,
+        Commands::Rm(cmd) => cmd.execute().await,
+        Commands::Info(cmd) => cmd.execute().await,
     };
 
     if let Err(e) = result {

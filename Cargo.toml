@@ -16,6 +16,22 @@ path = "src/bin/mls.rs"
 name = "mput"
 path = "src/bin/mput.rs"
 
+[[bin]]
+name = "mget"
+path = "src/bin/mget.rs"
+
+[[bin]]
+name = "mmkdir"
+path = "src/bin/mmkdir.rs"
+
+[[bin]]
+name = "mrm"
+path = "src/bin/mrm.rs"
+
+[[bin]]
+name = "minfo"
+path = "src/bin/minfo.rs"
+
 [dependencies]
 # Progenitor client runtime
 progenitor-client = { path = "../progenitor/progenitor-client" }

@@ -77,16 +77,17 @@ paths:
                 type: string
                 format: binary
     put:
-      summary: Create or update object
+      summary: Create or update object or directory
       operationId: putObject
       parameters:
         - name: content-type
           in: header
-          description: Content type of the object
+          description: Content type of the object (use application/json; type=directory for directories)
           schema:
             type: string
       requestBody:
-        description: Object content
+        description: Object content (empty for directories)
+        required: false
         content:
           application/octet-stream:
             schema:
@@ -94,7 +95,41 @@ paths:
               format: binary
       responses:
         '204':
-          description: Object created or updated successfully
+          description: Object or directory created or updated successfully
+    delete:
+      summary: Delete object or directory
+      operationId: deleteObject
+      responses:
+        '204':
+          description: Object or directory deleted successfully
+        '404':
+          description: Object or directory not found
+    head:
+      summary: Get object or directory metadata
+      operationId: getObjectMetadata
+      responses:
+        '200':
+          description: Object or directory metadata
+          headers:
+            last-modified:
+              description: Last modification time
+              schema:
+                type: string
+                format: date-time
+            content-length:
+              description: Size in bytes (for objects)
+              schema:
+                type: integer
+            content-type:
+              description: Content type
+              schema:
+                type: string
+            etag:
+              description: Entity tag
+              schema:
+                type: string
+        '404':
+          description: Object or directory not found
 
 components:
   schemas:
