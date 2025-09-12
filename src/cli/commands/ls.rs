@@ -134,7 +134,21 @@ impl LsCommand {
         print_verbose(self.common.verbose, &format!("Using account: '{}'", account));
 
         // Build authenticated request for listing directory
-        let api_path = format!("/{}/stor", urlencoding::encode(account));
+        // Extract the subpath after /account/stor/
+        let path_parts: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+        let api_path = if path_parts.len() > 2 && path_parts[1] == "stor" {
+            // We have a subdirectory path like /account/stor/subdir
+            let subpath = path_parts[2..].join("/");
+            if subpath.is_empty() {
+                format!("/{}/stor", urlencoding::encode(account))
+            } else {
+                format!("/{}/stor/{}", urlencoding::encode(account), subpath)
+            }
+        } else {
+            // Default to root stor directory
+            format!("/{}/stor", urlencoding::encode(account))
+        };
+        
         let mut url_params = vec![];
         
         // Add limit if specified
