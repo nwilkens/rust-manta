@@ -63,7 +63,13 @@ impl RemoteScanner {
             .send().await.map_err(|e| {
                 CliError::Api(format!("Failed to list directory: {}", e))
             })?;
-        
+
+        // Handle 404 - directory doesn't exist, return empty list
+        if response.status().as_u16() == 404 {
+            print_verbose(self.verbose, &format!("Directory does not exist (404): {}", scan_path));
+            return Ok(());
+        }
+
         let response_text = response.text().await.map_err(|e| {
             CliError::Api(format!("Failed to read response: {}", e))
         })?;
@@ -71,8 +77,14 @@ impl RemoteScanner {
         // Parse JSON Lines response
         for line in response_text.lines() {
             if !line.trim().is_empty() {
+                // Check if this is an error response
+                if line.contains("\"code\":") && line.contains("ResourceNotFound") {
+                    print_verbose(self.verbose, &format!("Directory does not exist: {}", scan_path));
+                    return Ok(());
+                }
+                
                 let entry: DirectoryEntry = serde_json::from_str(line).map_err(|e| {
-                    CliError::Api(format!("Failed to parse directory entry: {}", e))
+                    CliError::Api(format!("Failed to parse directory entry: {}\nLine: {}", e, line))
                 })?;
                 
                 let file_relative_path = if relative_path.is_empty() {

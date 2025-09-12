@@ -2,10 +2,11 @@ use super::{FileInfo, SyncAction};
 use crate::cli::common::{CliError, PathUtils, print_verbose, print_error};
 use crate::MantaClient;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::collections::HashMap;
 use tokio::fs::File;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use futures::StreamExt;
+use futures::{StreamExt, stream::FuturesUnordered};
 use indicatif::{ProgressBar, ProgressStyle};
 use urlencoding;
 
@@ -57,6 +58,7 @@ pub struct SyncEngine {
     dry_run: bool,
     quiet: bool,
     verbose: bool,
+    max_concurrent: usize,
 }
 
 impl SyncEngine {
@@ -67,7 +69,7 @@ impl SyncEngine {
         dry_run: bool, 
         quiet: bool, 
         verbose: bool, 
-        _max_concurrent: usize
+        max_concurrent: usize
     ) -> Self {
         Self {
             client,
@@ -76,6 +78,7 @@ impl SyncEngine {
             dry_run,
             quiet,
             verbose,
+            max_concurrent: max_concurrent.max(1), // Ensure at least 1
         }
     }
 
@@ -107,63 +110,138 @@ impl SyncEngine {
             None
         };
 
-        let mut stats = SyncStats::default();
+        let stats = Arc::new(Mutex::new(SyncStats::default()));
+        let progress_bar = Arc::new(main_progress);
 
-        // Process actions sequentially for now (can add parallelism later)
-        for action in actions {
-            let result = self.execute_single_action(
-                &self.client,
-                &self.account,
-                &self.base_path,
-                action,
-                self.dry_run,
-                self.quiet,
-                self.verbose,
-            ).await;
+        // Group actions by dependency depth
+        let grouped_actions = Self::group_actions_by_depth(actions);
+        
+        print_verbose(self.verbose, &format!("Processing {} depth levels with max {} concurrent operations", grouped_actions.len(), self.max_concurrent));
 
-            match result {
-                Ok((action_type, bytes)) => {
-                    match action_type {
-                        ActionType::Upload => {
-                            stats.uploaded += 1;
-                            stats.bytes_uploaded += bytes;
-                        }
-                        ActionType::Download => {
-                            stats.downloaded += 1;
-                            stats.bytes_downloaded += bytes;
-                        }
-                        ActionType::Delete => {
-                            stats.deleted += 1;
-                        }
-                        ActionType::Skip => {
-                            stats.skipped += 1;
-                        }
-                    }
-                }
-                Err(e) => {
-                    stats.errors += 1;
-                    print_error(&format!("Action failed: {}", e));
-                }
-            }
-
-            if let Some(pb) = &main_progress {
-                pb.inc(1);
-            }
+        // Process each depth level in parallel, but wait for each level to complete before starting the next
+        for (depth_level, actions_at_depth) in grouped_actions.into_iter().enumerate() {
+            print_verbose(self.verbose, &format!("Processing depth level {}: {} actions", depth_level, actions_at_depth.len()));
+            
+            self.execute_actions_parallel(
+                actions_at_depth,
+                Arc::clone(&stats),
+                Arc::clone(&progress_bar)
+            ).await?;
         }
 
-        if let Some(pb) = &main_progress {
+        if let Some(pb) = progress_bar.as_ref() {
             pb.finish_with_message("Sync complete");
         }
 
-        // Calculate execution time
+        // Calculate execution time and extract final stats
         let sync_execution_time = sync_execution_start.elapsed();
-        stats.sync_execution_time_ms = sync_execution_time.as_millis() as u64;
+        let mut final_stats = stats.lock().unwrap().clone();
+        final_stats.sync_execution_time_ms = sync_execution_time.as_millis() as u64;
 
         if !self.quiet {
-            self.print_summary(&stats);
+            self.print_summary(&final_stats);
         }
 
-        Ok(stats)
+        Ok(final_stats)
+    }
+
+    async fn execute_actions_parallel(
+        &self,
+        actions: Vec<SyncAction>,
+        stats: Arc<Mutex<SyncStats>>,
+        progress_bar: Arc<Option<ProgressBar>>
+    ) -> Result<(), CliError> {
+        let mut futures = FuturesUnordered::new();
+        let mut actions_iter = actions.into_iter();
+
+        // Start initial batch of futures up to max_concurrent
+        for _ in 0..self.max_concurrent {
+            if let Some(action) = actions_iter.next() {
+                let future = self.execute_single_action_with_stats(
+                    action,
+                    Arc::clone(&stats),
+                    Arc::clone(&progress_bar)
+                );
+                futures.push(future);
+            } else {
+                break;
+            }
+        }
+
+        // Process futures as they complete, starting new ones
+        while !futures.is_empty() {
+            // Wait for one future to complete
+            let result = futures.next().await.unwrap();
+            
+            // Handle any errors
+            if let Err(e) = result {
+                let mut stats_guard = stats.lock().unwrap();
+                stats_guard.errors += 1;
+                drop(stats_guard);
+                print_error(&format!("Action failed: {}", e));
+            }
+
+            // Start a new future if there are more actions
+            if let Some(action) = actions_iter.next() {
+                let future = self.execute_single_action_with_stats(
+                    action,
+                    Arc::clone(&stats),
+                    Arc::clone(&progress_bar)
+                );
+                futures.push(future);
+            }
+        }
+
+        Ok(())
+    }
+
+    async fn execute_single_action_with_stats(
+        &self,
+        action: SyncAction,
+        stats: Arc<Mutex<SyncStats>>,
+        progress_bar: Arc<Option<ProgressBar>>
+    ) -> Result<(), CliError> {
+        let result = self.execute_single_action(
+            &self.client,
+            &self.account,
+            &self.base_path,
+            action,
+            self.dry_run,
+            self.quiet,
+            self.verbose,
+        ).await;
+
+        // Update stats in a thread-safe way
+        match result {
+            Ok((action_type, bytes)) => {
+                let mut stats_guard = stats.lock().unwrap();
+                match action_type {
+                    ActionType::Upload => {
+                        stats_guard.uploaded += 1;
+                        stats_guard.bytes_uploaded += bytes;
+                    }
+                    ActionType::Download => {
+                        stats_guard.downloaded += 1;
+                        stats_guard.bytes_downloaded += bytes;
+                    }
+                    ActionType::Delete => {
+                        stats_guard.deleted += 1;
+                    }
+                    ActionType::Skip => {
+                        stats_guard.skipped += 1;
+                    }
+                }
+                drop(stats_guard);
+
+                // Update progress bar
+                if let Some(pb) = progress_bar.as_ref() {
+                    pb.inc(1);
+                }
+
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     async fn execute_single_action(
@@ -249,6 +327,11 @@ impl SyncEngine {
         quiet: bool,
         verbose: bool,
     ) -> Result<u64, CliError> {
+        // Handle directories differently
+        if file_info.is_directory {
+            return Self::create_directory(client, account, &file_info.path, quiet, verbose).await;
+        }
+
         // Construct full local path from base_path + relative path
         let local_path = base_path.join(&file_info.path);
         
@@ -285,34 +368,44 @@ impl SyncEngine {
         // Progress indicator for large files
         let show_progress = !quiet && contents.len() > 1024 * 1024;
 
-        // Execute the upload
-        let mut request = client.authenticated_request("PUT", &api_path).await?;
-        request = request.header("content-type", &content_type);
-        request = request.header("content-length", contents.len().to_string());
+        // Try upload first - create directories only if it fails with 409
+        let upload_result = Self::try_upload(client, &api_path, &content_type, &contents).await;
         
-        let body = reqwest::Body::from(contents.clone());
-        request = request.body(body);
-
-        let response = request.send().await.map_err(|e| {
-            let status_code = e.status().map(|s| s.as_u16()).unwrap_or(0);
-            match status_code {
-                404 => CliError::NotFound,
-                409 => CliError::Path("Parent directory does not exist".to_string()),
-                _ => CliError::Api(format!("Upload failed: HTTP {}: {}", status_code, e)),
+        match upload_result {
+            Ok(response) => {
+                // Upload succeeded
+                if show_progress {
+                    println!("  Uploaded {}", local_path.file_name().unwrap_or_default().to_string_lossy());
+                }
+                print_verbose(verbose, &format!("Upload successful: {}", response.status()));
+                
+                if !quiet {
+                    println!("Uploaded {}", file_info.path);
+                }
+                
+                Ok(contents.len() as u64)
             }
-        })?;
-
-        if show_progress {
-            println!("  Uploaded {}", local_path.file_name().unwrap_or_default().to_string_lossy());
+            Err(CliError::Path(msg)) if msg.contains("Parent directory does not exist") => {
+                // Create parent directories and retry
+                print_verbose(verbose, &format!("Parent directory missing, creating: {}", object_path));
+                Self::ensure_parent_directory_exists(client, account, &object_path, verbose).await?;
+                
+                // Retry the upload
+                let response = Self::try_upload(client, &api_path, &content_type, &contents).await?;
+                
+                if show_progress {
+                    println!("  Uploaded {}", local_path.file_name().unwrap_or_default().to_string_lossy());
+                }
+                print_verbose(verbose, &format!("Upload successful after creating directories: {}", response.status()));
+                
+                if !quiet {
+                    println!("Uploaded {}", file_info.path);
+                }
+                
+                Ok(contents.len() as u64)
+            }
+            Err(e) => Err(e),
         }
-
-        print_verbose(verbose, &format!("Upload successful: {}", response.status()));
-        
-        if !quiet {
-            println!("Uploaded {}", file_info.path);
-        }
-
-        Ok(contents.len() as u64)
     }
 
     async fn download_file(
@@ -476,6 +569,234 @@ impl SyncEngine {
             format!("{} {}", bytes, UNITS[unit_index])
         } else {
             format!("{:.1} {}", size, UNITS[unit_index])
+        }
+    }
+
+    async fn create_directory(
+        client: &MantaClient,
+        account: &str,
+        dir_path: &str,
+        quiet: bool,
+        verbose: bool,
+    ) -> Result<u64, CliError> {
+        let api_path = format!("/{}/stor/{}", urlencoding::encode(account), dir_path);
+        
+        print_verbose(verbose, &format!("Creating directory: {}", api_path));
+
+        // Check if directory already exists first
+        if Self::directory_exists(client, &api_path).await? {
+            print_verbose(verbose, &format!("Directory already exists: {}", dir_path));
+            if !quiet {
+                println!("Directory already exists: {}", dir_path);
+            }
+            return Ok(0);
+        }
+
+        // Create parent directories first if needed
+        if let Some(parent_dir) = Self::get_parent_directory(dir_path) {
+            if !parent_dir.is_empty() {
+                Self::ensure_parent_directory_exists(client, account, dir_path, verbose).await?;
+            }
+        }
+
+        // Create the directory using authenticated PUT request
+        let request = client.authenticated_request("PUT", &api_path).await?
+            .header("content-type", "application/json; type=directory")
+            .header("content-length", "0");
+
+        let response = request.send().await.map_err(|e| {
+            let status_code = e.status().map(|s| s.as_u16()).unwrap_or(0);
+            match status_code {
+                409 => CliError::Path("Parent directory does not exist".to_string()),
+                403 => CliError::Api("Access forbidden - check path and permissions".to_string()),
+                _ => CliError::Api(format!("Failed to create directory: HTTP {}: {}", status_code, e)),
+            }
+        })?;
+
+        if !response.status().is_success() {
+            return Err(CliError::Api(format!("Failed to create directory: HTTP {}", response.status())));
+        }
+
+        if !quiet {
+            println!("Created directory: {}", dir_path);
+        }
+        
+        Ok(0)
+    }
+
+    async fn try_upload(
+        client: &MantaClient,
+        api_path: &str,
+        content_type: &str,
+        contents: &[u8]
+    ) -> Result<reqwest::Response, CliError> {
+        let mut request = client.authenticated_request("PUT", api_path).await?;
+        request = request.header("content-type", content_type);
+        request = request.header("content-length", contents.len().to_string());
+        
+        let body = reqwest::Body::from(contents.to_vec());
+        request = request.body(body);
+
+        let response = request.send().await.map_err(|e| {
+            let status_code = e.status().map(|s| s.as_u16()).unwrap_or(0);
+            match status_code {
+                404 => CliError::NotFound,
+                409 => CliError::Path("Parent directory does not exist".to_string()),
+                _ => CliError::Api(format!("Upload failed: HTTP {}: {}", status_code, e)),
+            }
+        })?;
+
+        Ok(response)
+    }
+
+    fn group_actions_by_depth(actions: Vec<SyncAction>) -> Vec<Vec<SyncAction>> {
+        let mut depth_map: HashMap<usize, Vec<SyncAction>> = HashMap::new();
+        let mut max_depth = 0;
+
+        for action in actions {
+            let path = match &action {
+                SyncAction::Upload { local_file } => &local_file.path,
+                SyncAction::Download { remote_file } => &remote_file.path,
+                SyncAction::Delete { file_path, .. } => file_path,
+                SyncAction::Skip { .. } => {
+                    // Skip actions don't need depth ordering, put at depth 0
+                    depth_map.entry(0).or_insert_with(Vec::new).push(action);
+                    continue;
+                }
+            };
+
+            // Calculate depth based on path separators
+            let depth = if path.is_empty() { 0 } else { path.matches('/').count() };
+            
+            // For directories, prioritize them at their depth level
+            // For files, they go after directories at the same depth
+            let effective_depth = match &action {
+                SyncAction::Upload { local_file } if local_file.is_directory => depth,
+                SyncAction::Download { remote_file } if remote_file.is_directory => depth,
+                SyncAction::Delete { is_directory: true, .. } => depth,
+                _ => depth + 1000, // Files get processed after directories
+            };
+
+            max_depth = max_depth.max(effective_depth);
+            depth_map.entry(effective_depth).or_insert_with(Vec::new).push(action);
+        }
+
+        // Convert HashMap to ordered Vec by depth
+        let mut result = Vec::new();
+        for depth in 0..=max_depth {
+            if let Some(actions_at_depth) = depth_map.remove(&depth) {
+                if !actions_at_depth.is_empty() {
+                    result.push(actions_at_depth);
+                }
+            }
+        }
+
+        result
+    }
+
+    async fn ensure_parent_directory_exists(
+        client: &MantaClient, 
+        account: &str, 
+        object_path: &str, 
+        verbose: bool
+    ) -> Result<(), CliError> {
+        // Extract parent directory from object path
+        if let Some(parent_dir) = Self::get_parent_directory(object_path) {
+            if !parent_dir.is_empty() {
+                print_verbose(verbose, &format!("Ensuring parent directory exists: {}", parent_dir));
+                Self::create_directory_recursive(client, account, &parent_dir, verbose).await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn get_parent_directory(object_path: &str) -> Option<String> {
+        if let Some(last_slash) = object_path.rfind('/') {
+            let parent = &object_path[..last_slash];
+            if parent.is_empty() {
+                None
+            } else {
+                Some(parent.to_string())
+            }
+        } else {
+            None
+        }
+    }
+
+    async fn create_directory_recursive(
+        client: &MantaClient,
+        account: &str,
+        dir_path: &str,
+        verbose: bool,
+    ) -> Result<(), CliError> {
+        // Create parent directories first
+        if let Some(parent) = Self::get_parent_directory(dir_path) {
+            if !parent.is_empty() {
+                Box::pin(Self::create_directory_recursive(client, account, &parent, verbose)).await?;
+            }
+        }
+
+        // Create this directory
+        Self::create_single_directory(client, account, dir_path, verbose).await
+    }
+
+    async fn create_single_directory(
+        client: &MantaClient,
+        account: &str,
+        dir_path: &str,
+        verbose: bool,
+    ) -> Result<(), CliError> {
+        let api_path = format!("/{}/stor/{}", urlencoding::encode(account), dir_path);
+        
+        print_verbose(verbose, &format!("Creating directory: {}", api_path));
+
+        // Check if directory already exists first
+        if Self::directory_exists(client, &api_path).await? {
+            print_verbose(verbose, &format!("Directory already exists: {}", dir_path));
+            return Ok(());
+        }
+
+        // Create the directory using authenticated PUT request
+        let request = client.authenticated_request("PUT", &api_path).await?
+            .header("content-type", "application/json; type=directory")
+            .header("content-length", "0");
+
+        let response = request.send().await.map_err(|e| {
+            let status_code = e.status().map(|s| s.as_u16()).unwrap_or(0);
+            match status_code {
+                409 => CliError::Path("Parent directory does not exist".to_string()),
+                403 => CliError::Api("Access forbidden - check path and permissions".to_string()),
+                _ => CliError::Api(format!("Failed to create directory: HTTP {}: {}", status_code, e)),
+            }
+        })?;
+
+        if !response.status().is_success() {
+            return Err(CliError::Api(format!("Failed to create directory: HTTP {}", response.status())));
+        }
+
+        print_verbose(verbose, &format!("Created directory: {}", dir_path));
+        Ok(())
+    }
+
+    async fn directory_exists(client: &MantaClient, api_path: &str) -> Result<bool, CliError> {
+        let request = client.authenticated_request("HEAD", api_path).await?;
+        
+        match request.send().await {
+            Ok(response) => {
+                if response.status().is_success() {
+                    // Check if it's a directory by looking at content-type
+                    if let Some(content_type) = response.headers().get("content-type") {
+                        if let Ok(ct_str) = content_type.to_str() {
+                            return Ok(ct_str.contains("type=directory"));
+                        }
+                    }
+                    // If no content-type header, assume it exists but might be a file
+                    Ok(true)
+                } else {
+                    Ok(false)
+                }
+            }
+            Err(_) => Ok(false), // Assume doesn't exist if HEAD request fails
         }
     }
 }
