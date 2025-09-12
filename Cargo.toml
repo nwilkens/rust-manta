@@ -12,6 +12,10 @@ path = "src/bin/manta.rs"
 name = "mls"
 path = "src/bin/mls.rs"
 
+[[bin]]
+name = "mput"
+path = "src/bin/mput.rs"
+
 [dependencies]
 # Progenitor client runtime
 progenitor-client = { path = "../progenitor/progenitor-client" }

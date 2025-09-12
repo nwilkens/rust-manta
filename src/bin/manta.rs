@@ -1,6 +1,6 @@
 use clap::{Parser, Subcommand};
 use manta_client::cli::{
-    commands::ls::LsCommand,
+    commands::{ls::LsCommand, put::PutCommand},
     common::print_error
 };
 
@@ -19,6 +19,11 @@ enum Commands {
     #[command(name = "ls")]
     #[command(alias = "list")]
     Ls(LsCommand),
+    
+    /// Upload files to Manta
+    #[command(name = "put")]
+    #[command(alias = "upload")]
+    Put(PutCommand),
 }
 
 #[tokio::main]
@@ -27,6 +32,7 @@ async fn main() {
 
     let result = match cli.command {
         Commands::Ls(cmd) => cmd.execute().await,
+        Commands::Put(cmd) => cmd.execute().await,
     };
 
     if let Err(e) = result {
